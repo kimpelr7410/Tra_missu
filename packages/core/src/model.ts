@@ -2,23 +2,33 @@ export type Brand = "misu" | "milli" | "mates";
 export type AccountStatus = "active" | "deleting" | "disabled";
 export type GroupRole = "owner" | "admin" | "member";
 export type SyncState = "local" | "pending" | "synced" | "conflict" | "rejected" | "unknown";
-export type CalendarVisibility = "personal" | "group";
+export type EventKind = "personal" | "shared" | "meeting";
+export type EventStatus = "confirmed" | "cancelled";
+
+export interface UserGroupSlots {
+  misuGroupId: string | null;
+  milliGroupId: string | null;
+  matesGroupCount: number;
+  membershipRevision: number;
+}
 
 export interface CalendarEventV2 {
   id: string;
-  kind: "calendar-event" | "meeting";
-  visibility: CalendarVisibility;
-  groupId?: string;
+  kind: EventKind;
   title: string;
-  startAt: string;
-  endAt: string;
-  timeZone: string;
+  startAt: Date;
+  endAt: Date;
+  timezone: string;
+  allDay: boolean;
+  startDate?: string;
+  endDateExclusive?: string;
+  status: EventStatus;
   note?: string;
+  location?: string;
   createdBy: string;
-  createdAt: string;
-  updatedAt: string;
+  createdAt: Date;
+  updatedAt: Date;
   revision: number;
-  deletedAt?: string | null;
 }
 
 export interface GroupMembership {
@@ -42,8 +52,9 @@ export function isCurrentSession(started: SessionContext, current: SessionContex
 
 export function canAccessCalendarEvent(event: CalendarEventV2, context: {
   uid: string;
+  groupId?: string;
   activeGroupIds: ReadonlySet<string>;
 }): boolean {
-  if (event.visibility === "personal") return event.createdBy === context.uid && event.groupId === undefined;
-  return typeof event.groupId === "string" && context.activeGroupIds.has(event.groupId);
+  if (event.kind === "personal") return event.createdBy === context.uid;
+  return context.groupId !== undefined && context.activeGroupIds.has(context.groupId);
 }

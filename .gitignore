@@ -1,6 +1,9 @@
 /Transfer.md
 /Command.md
 /.DS_Store
+/docs/
+/firestore-debug.log
+/firebase-debug.log
 node_modules/
 dist/
 .env

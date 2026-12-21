@@ -7,7 +7,88 @@ service cloud.firestore {
 
     function isMember(coupleId) {
       return signedIn()
+        && get(/databases/$(database)/documents/couples/$(coupleId)).data.get('schemaVersion', 1) < 2
         && request.auth.uid in get(/databases/$(database)/documents/couples/$(coupleId)).data.members;
+    }
+
+    function isActiveUser(uid) {
+      return signedIn()
+        && request.auth.uid == uid
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.status == 'active';
+    }
+
+    function isV2Member(groupId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/couples/$(groupId)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/couples/$(groupId)).data.schemaVersion == 2
+        && get(/databases/$(database)/documents/couples/$(groupId)).data.status == 'active'
+        && get(/databases/$(database)/documents/couples/$(groupId)/members/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function validEvent(data, expectedKind) {
+      return data.keys().hasOnly([
+          'kind', 'title', 'note', 'location', 'createdBy', 'startAt', 'endAt', 'timezone',
+          'allDay', 'startDate', 'endDateExclusive', 'status', 'revision', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'kind', 'title', 'createdBy', 'startAt', 'endAt', 'timezone', 'allDay', 'status',
+          'revision', 'createdAt', 'updatedAt'
+        ])
+        && data.kind == expectedKind
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 80
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 180))
+        && data.createdBy == request.auth.uid
+        && data.startAt is timestamp && data.endAt is timestamp && data.endAt > data.startAt
+        && data.timezone is string && data.timezone.size() > 0 && data.timezone.size() <= 64
+        && data.allDay is bool
+        && data.status == 'confirmed'
+        && data.revision is int && data.revision == 1
+        && data.createdAt == request.time && data.updatedAt == request.time
+        && (data.allDay == false || (
+          data.startDate is string && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && data.endDateExclusive is string
+          && data.endDateExclusive.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && data.startDate < data.endDateExclusive
+        ))
+        && (data.allDay == true || (!('startDate' in data) && !('endDateExclusive' in data)));
+    }
+
+    function validEventUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'note', 'location', 'startAt', 'endAt', 'timezone', 'allDay',
+          'startDate', 'endDateExclusive', 'status', 'revision', 'updatedAt'
+        ])
+        && request.resource.data.kind == resource.data.kind
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.revision == resource.data.revision + 1
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 80
+        && (!('note' in request.resource.data)
+          || (request.resource.data.note is string && request.resource.data.note.size() <= 500))
+        && (!('location' in request.resource.data)
+          || (request.resource.data.location is string && request.resource.data.location.size() <= 180))
+        && request.resource.data.timezone is string
+        && request.resource.data.timezone.size() > 0
+        && request.resource.data.timezone.size() <= 64
+        && request.resource.data.allDay is bool
+        && request.resource.data.status in ['confirmed', 'cancelled']
+        && request.resource.data.startAt is timestamp
+        && request.resource.data.endAt is timestamp
+        && request.resource.data.endAt > request.resource.data.startAt
+        && (request.resource.data.allDay == false || (
+          request.resource.data.startDate is string
+          && request.resource.data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && request.resource.data.endDateExclusive is string
+          && request.resource.data.endDateExclusive.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && request.resource.data.startDate < request.resource.data.endDateExclusive
+        ))
+        && (request.resource.data.allDay == true
+          || (!('startDate' in request.resource.data) && !('endDateExclusive' in request.resource.data)));
     }
 
     function validAppPairing(pairing) {
@@ -52,17 +133,55 @@ service cloud.firestore {
         && (!('pairings' in request.resource.data) || validPairings(request.resource.data.pairings))
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['pairings'])
           || pairingsServerFieldsUnchanged());
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly([
+          'displayName', 'locale', 'timezone', 'createdAt', 'updatedAt', 'schemaVersion'
+        ])
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.schemaVersion == 2;
+      allow update: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'locale', 'timezone', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && (!('displayName' in request.resource.data) || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 24))
+        && (!('locale' in request.resource.data) || (request.resource.data.locale is string && request.resource.data.locale.size() <= 16))
+        && (!('timezone' in request.resource.data) || (request.resource.data.timezone is string && request.resource.data.timezone.size() <= 64));
       allow delete: if false;
+
+      match /memberships/{groupId} {
+        allow read: if signedIn() && request.auth.uid == userId;
+        allow write: if false;
+      }
+
+      match /personalEvents/{eventId} {
+        allow read: if isActiveUser(userId);
+        allow create: if isActiveUser(userId) && validEvent(request.resource.data, 'personal');
+        allow update: if isActiveUser(userId)
+          && resource.data.createdBy == request.auth.uid
+          && validEventUpdate();
+        allow delete: if false;
+      }
+
+      match /devices/{installationId} {
+        allow read, write: if false;
+      }
     }
 
     match /couples/{coupleId} {
-      allow read: if isMember(coupleId);
+      allow read: if isMember(coupleId) || isV2Member(coupleId);
       allow create, delete: if false;
       allow update: if isMember(coupleId)
         && request.resource.data.members == resource.data.members
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['meeting', 'updatedAt'])
         && request.resource.data.updatedAt is timestamp
         && request.resource.data.meeting == null;
+
+      match /members/{memberUid} {
+        allow read: if isV2Member(coupleId);
+        allow write: if false;
+      }
 
       match /meetings/{meetingId} {
         allow read: if isMember(coupleId);
@@ -71,7 +190,7 @@ service cloud.firestore {
       }
 
       match /calendarEvents/{eventId} {
-        allow read: if isMember(coupleId);
+        allow read: if isMember(coupleId) || isV2Member(coupleId);
         allow create: if isMember(coupleId)
           && request.resource.data.keys().hasOnly(['eventName', 'startDate', 'startTime', 'endDate', 'endTime', 'time', 'note', 'createdBy', 'updatedAt'])
           && request.resource.data.keys().hasAll(['eventName', 'startDate', 'endDate', 'createdBy', 'updatedAt'])
@@ -100,22 +219,39 @@ service cloud.firestore {
           && request.resource.data.startDate <= request.resource.data.endDate
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.updatedAt is timestamp;
+        allow create: if isV2Member(coupleId) && validEvent(request.resource.data, 'shared');
+        allow update: if isV2Member(coupleId)
+          && resource.data.createdBy == request.auth.uid
+          && resource.data.kind == 'shared'
+          && validEventUpdate();
         allow update, delete: if false;
       }
 
       match /proposals/{proposalId} {
-        allow read: if isMember(coupleId);
+        allow read: if isMember(coupleId) || isV2Member(coupleId);
         allow write: if false;
       }
 
       match /events/{eventId} {
-        allow read: if isMember(coupleId);
+        allow read: if isMember(coupleId) || isV2Member(coupleId);
         allow write: if false;
       }
     }
 
     match /invites/{inviteCode} {
       allow read, write: if false;
+    }
+
+    match /operations/{operationKey} { allow read, write: if false; }
+    match /notificationJobs/{jobId} { allow read, write: if false; }
+    match /pushRegistrations/{tokenHash} { allow read, write: if false; }
+    match /pushChallenges/{challengeId} { allow read, write: if false; }
+    match /accountDeletionJobs/{uid} { allow read, write: if false; }
+    match /accountTombstones/{uid} { allow read, write: if false; }
+
+    match /system/config {
+      allow read: if resource.data.keys().hasOnly(['clientVersion', 'minimumClientVersion', 'features', 'schemaVersion']);
+      allow write: if false;
     }
   }
 }

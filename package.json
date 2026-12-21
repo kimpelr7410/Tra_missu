@@ -8,10 +8,16 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run tests/unit tests/build",
+    "test:rules": "vitest run tests/rules",
+    "emulators:rules": "firebase emulators:exec --only firestore --project demo-tra-missu-rules \"npm run test:rules\"",
+    "migration:dry-run": "node tools/v1-events-dry-run.mjs"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@types/node": "^26.0.0",
+    "firebase": "^13.5.1",
+    "firebase-tools": "^15.40.0",
     "typescript": "^5.9.3",
     "vite": "^7.2.2",
     "vitest": "^4.0.15"

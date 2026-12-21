@@ -5,21 +5,23 @@ import { stateForFailure } from "../../packages/core/src/sync-status";
 import { userScopedStorageKey } from "../../packages/core/src/storage-scope";
 
 const event: CalendarEventV2 = {
-  id: "event-1", kind: "calendar-event", visibility: "personal", title: "Study",
-  startAt: "2026-12-21T09:00:00Z", endAt: "2026-12-21T10:00:00Z", timeZone: "Asia/Seoul",
-  createdBy: "uid-a", createdAt: "2026-12-20T09:00:00Z", updatedAt: "2026-12-20T09:00:00Z", revision: 1,
+  id: "event-1", kind: "personal", title: "Study",
+  startAt: new Date("2026-12-21T09:00:00Z"), endAt: new Date("2026-12-21T10:00:00Z"), timezone: "Asia/Seoul",
+  allDay: false, status: "confirmed", createdBy: "uid-a", createdAt: new Date("2026-12-20T09:00:00Z"), updatedAt: new Date("2026-12-20T09:00:00Z"), revision: 1,
 };
 
 describe("shared domain policies", () => {
-  it("validates an event and rejects implicit group visibility", () => {
+  it("validates an event and enforces exclusive all-day dates", () => {
     expect(validateCalendarEvent(event)).toEqual([]);
-    expect(validateCalendarEvent({ ...event, visibility: "group" })).toContainEqual({ field: "groupId", code: "group-event-needs-group" });
+    expect(validateCalendarEvent({ ...event, allDay: true })).toContainEqual({ field: "startDate", code: "local-date" });
+    expect(validateCalendarEvent({ ...event, allDay: true, startDate: "2026-12-21", endDateExclusive: "2026-12-22" })).toEqual([]);
   });
 
   it("limits personal events to the owner and group events to active memberships", () => {
     expect(canAccessCalendarEvent(event, { uid: "uid-a", activeGroupIds: new Set() })).toBe(true);
     expect(canAccessCalendarEvent(event, { uid: "uid-b", activeGroupIds: new Set() })).toBe(false);
-    expect(canAccessCalendarEvent({ ...event, visibility: "group", groupId: "g1" }, { uid: "uid-a", activeGroupIds: new Set(["g1"]) })).toBe(true);
+    expect(canAccessCalendarEvent({ ...event, kind: "shared" }, { uid: "uid-a", groupId: "g1", activeGroupIds: new Set(["g1"]) })).toBe(true);
+    expect(canAccessCalendarEvent({ ...event, kind: "shared" }, { uid: "uid-a", groupId: "g2", activeGroupIds: new Set(["g1"]) })).toBe(false);
   });
 
   it("invalidates work from an earlier account or generation", () => {
