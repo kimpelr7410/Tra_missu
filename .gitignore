@@ -1,6 +1,6 @@
-Transfer.md
-Command.md
-.DS_Store
+/Transfer.md
+/Command.md
+/.DS_Store
 node_modules/
 dist/
 .env

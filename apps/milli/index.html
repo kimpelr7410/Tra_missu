@@ -202,6 +202,29 @@
           <h1>마이 페이지</h1>
           <p>내 정보와 가족 공간을 관리해요.</p>
         </div>
+        <section class="card section-card" aria-labelledby="accountHeading">
+          <div class="section-heading"><div><p class="eyebrow">ACCOUNT</p><h2 id="accountHeading">계정과 기기</h2></div></div>
+          <p id="accountStatus" class="connection-status" aria-live="polite">이 기기에 게스트로 저장 중이에요.</p>
+          <div class="form-stack">
+            <label for="accountEmail">이메일</label>
+            <input id="accountEmail" type="email" autocomplete="email" placeholder="name@example.com">
+            <label for="accountPassword">비밀번호</label>
+            <input id="accountPassword" type="password" autocomplete="current-password" minlength="8">
+            <div class="pair-actions">
+              <button id="emailSignInButton" class="button button-secondary" type="button">이메일로 로그인</button>
+              <button id="emailCreateButton" class="button button-secondary" type="button">이메일 계정 만들기</button>
+            </div>
+            <div class="pair-actions">
+              <button id="googleSignInButton" class="button button-secondary" type="button">Google로 계속</button>
+              <button id="linkGuestButton" class="button button-secondary" type="button">현재 게스트 계정 연결</button>
+            </div>
+            <div class="pair-actions">
+              <button id="passwordResetButton" class="button button-quiet" type="button">비밀번호 재설정 메일</button>
+              <button id="signOutButton" class="button button-quiet" type="button">로그아웃</button>
+            </div>
+          </div>
+          <p class="helper-text">게스트 계정을 연결하면 현재 UID와 연결된 그룹을 유지해요. 다른 계정에 이미 연결된 이메일은 자동으로 합치지 않습니다.</p>
+        </section>
         <section class="card section-card connect-card" aria-labelledby="connectHeading">
           <div class="section-heading">
             <div>

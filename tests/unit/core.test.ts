@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { canAccessCalendarEvent, isCurrentSession, type CalendarEventV2, type SessionContext } from "../../packages/core/src/model";
 import { validateCalendarEvent } from "../../packages/core/src/validation";
 import { stateForFailure } from "../../packages/core/src/sync-status";
+import { userScopedStorageKey } from "../../packages/core/src/storage-scope";
 
 const event: CalendarEventV2 = {
   id: "event-1", kind: "calendar-event", visibility: "personal", title: "Study",
@@ -26,6 +27,11 @@ describe("shared domain policies", () => {
     expect(isCurrentSession(first, first)).toBe(true);
     expect(isCurrentSession(first, { ...first, uid: "uid-b" })).toBe(false);
     expect(isCurrentSession(first, { ...first, generation: 3 })).toBe(false);
+  });
+
+  it("separates local keys by UID and preserves guest legacy keys", () => {
+    expect(userScopedStorageKey("dmddo.misu.meetings", "uid-a")).not.toBe(userScopedStorageKey("dmddo.misu.meetings", "uid-b"));
+    expect(userScopedStorageKey("dmddo.misu.meetings", null)).toBe("dmddo.misu.meetings");
   });
 
   it("maps failures to visible synchronization states", () => {

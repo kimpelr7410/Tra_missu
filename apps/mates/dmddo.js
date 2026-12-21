@@ -1,3 +1,6 @@
+import { userScopedStorageKey } from "../../packages/core/src/storage-scope.ts";
+import { createFirebaseAuthPort } from "../../src/firebase/auth-adapter.ts";
+import { SessionCoordinator, linkBeforeReplacingGuest } from "../../packages/auth/src/auth-service.ts";
 const FIREBASE_VERSION = "13.0.0";
 const APP_VARIANTS = Object.freeze({
   misu: {
@@ -35,29 +38,35 @@ const scopedStorageKey = (key) => APP_MODE === "misu"
 const appProfileFields = (fields) => APP_MODE === "misu"
   ? fields
   : { pairings: { [APP_MODE]: fields } };
-const LOCAL_MEETING_KEY = scopedStorageKey("dmddo.meetings");
-const LEGACY_MEETING_KEY = scopedStorageKey("dmddo.meeting");
-const LOCAL_CALENDAR_EVENTS_KEY = scopedStorageKey("dmddo.calendarEvents");
-const LOCAL_NAME_KEY = scopedStorageKey("dmddo.displayName");
-const ACTIVE_COUPLE_ID_KEY = scopedStorageKey("dmddo.activeCoupleId");
-const LEGACY_GROUP_DATA_KEY = scopedStorageKey("dmddo.legacyGroupData");
-const SYNCED_COUPLE_KEY = scopedStorageKey("dmddo.syncedCoupleId");
-const SYNCED_CALENDAR_EVENTS_COUPLE_KEY = scopedStorageKey("dmddo.syncedCalendarEventsCoupleId");
+let activeStorageUid = null;
+const storageKey = (key) => {
+  const brandKey = scopedStorageKey(key);
+  return userScopedStorageKey(brandKey, activeStorageUid);
+};
+const LOCAL_MEETING_KEY = () => storageKey("dmddo.meetings");
+const LEGACY_MEETING_KEY = () => storageKey("dmddo.meeting");
+const LOCAL_CALENDAR_EVENTS_KEY = () => storageKey("dmddo.calendarEvents");
+const LOCAL_NAME_KEY = () => storageKey("dmddo.displayName");
+const ACTIVE_COUPLE_ID_KEY = () => storageKey("dmddo.activeCoupleId");
+const LEGACY_GROUP_DATA_KEY = () => storageKey("dmddo.legacyGroupData");
+const SYNCED_COUPLE_KEY = () => storageKey("dmddo.syncedCoupleId");
+const SYNCED_CALENDAR_EVENTS_COUPLE_KEY = () => storageKey("dmddo.syncedCalendarEventsCoupleId");
 const MAX_GROUP_MEMBERS = 20;
 const $ = (id) => document.getElementById(id);
+const hasConfiguredBackend = Boolean(globalThis.DMDDO_CONFIG?.firebase?.apiKey && globalThis.DMDDO_CONFIG?.firebase?.projectId);
 
 let initialActiveCoupleId = null;
 let activeCoupleStorageError = null;
 try {
-  initialActiveCoupleId = localStorage.getItem(ACTIVE_COUPLE_ID_KEY);
+  initialActiveCoupleId = hasConfiguredBackend ? null : localStorage.getItem(ACTIVE_COUPLE_ID_KEY());
 } catch (error) {
   activeCoupleStorageError = error;
 }
-let meetings = readMeetings(
+let meetings = hasConfiguredBackend ? [] : readMeetings(
   storageKeyForCouple(LOCAL_MEETING_KEY, initialActiveCoupleId),
   storageKeyForCouple(LEGACY_MEETING_KEY, initialActiveCoupleId)
 );
-let calendarEvents = readCalendarEvents(storageKeyForCouple(
+let calendarEvents = hasConfiguredBackend ? [] : readCalendarEvents(storageKeyForCouple(
   LOCAL_CALENDAR_EVENTS_KEY,
   initialActiveCoupleId
 ));
@@ -71,6 +80,9 @@ let functions = null;
 let messaging = null;
 let workerRegistration = null;
 let currentUser = null;
+let authPort = null;
+const sessionCoordinator = new SessionCoordinator();
+let observedUid = null;
 let coupleId = initialActiveCoupleId;
 let coupleIds = [];
 let coupleMembers = [];
@@ -98,7 +110,8 @@ const formPanelCloseTimers = new WeakMap();
 const formPanelAnimationFrames = new WeakMap();
 
 function storageKeyForCouple(key, id = coupleId) {
-  return APP_MODE === "mates" && id ? `${key}.group.${id}` : key;
+  const resolvedKey = typeof key === "function" ? key() : key;
+  return APP_MODE === "mates" && id ? `${resolvedKey}.group.${id}` : resolvedKey;
 }
 
 function getSyncedGroupIds(key) {
@@ -119,6 +132,63 @@ function updateSyncedGroupIds(key, id, synced) {
   else ids.delete(id);
   if (ids.size) localStorage.setItem(key, JSON.stringify([...ids]));
   else localStorage.removeItem(key);
+}
+
+function activateStorageScope(uid, isAnonymous = false) {
+  const previousUid = activeStorageUid;
+  const nextUid = uid || null;
+  if (previousUid === nextUid) return;
+  const oldKeys = [
+    scopedStorageKey("dmddo.meetings"), scopedStorageKey("dmddo.meeting"),
+    scopedStorageKey("dmddo.calendarEvents"), scopedStorageKey("dmddo.displayName"),
+    scopedStorageKey("dmddo.activeCoupleId"), scopedStorageKey("dmddo.legacyGroupData"),
+    scopedStorageKey("dmddo.syncedCoupleId"), scopedStorageKey("dmddo.syncedCalendarEventsCoupleId"),
+  ];
+  activeStorageUid = nextUid;
+  if (isAnonymous && !previousUid && nextUid) {
+    try {
+      const groupAwareKeys = [
+        scopedStorageKey("dmddo.meetings"), scopedStorageKey("dmddo.meeting"),
+        scopedStorageKey("dmddo.calendarEvents"), scopedStorageKey("dmddo.syncedCoupleId"),
+        scopedStorageKey("dmddo.syncedCalendarEventsCoupleId"),
+      ];
+      for (const key of oldKeys) {
+        const value = localStorage.getItem(key);
+        if (value === null) continue;
+        const groupBase = groupAwareKeys.find((base) => key.startsWith(`${base}.group.`));
+        const target = groupBase
+          ? `${storageKey(groupBase)}${key.slice(groupBase.length)}`
+          : storageKey(key.replace(/^dmddo\.mates\./, "dmddo."));
+        if (localStorage.getItem(target) === null) localStorage.setItem(target, value);
+      }
+      const prefix = scopedStorageKey("dmddo.");
+      for (let index = 0; index < localStorage.length; index += 1) {
+        const key = localStorage.key(index);
+        if (!key?.startsWith(prefix) || oldKeys.includes(key)) continue;
+        const groupBase = groupAwareKeys.find((base) => key.startsWith(`${base}.group.`));
+        if (!groupBase) continue;
+        const target = `${storageKey(groupBase)}${key.slice(groupBase.length)}`;
+        if (localStorage.getItem(target) === null) localStorage.setItem(target, localStorage.getItem(key));
+      }
+    } catch (error) {
+      showMessage(`게스트 일정을 계정 저장 공간으로 옮기지 못했어요: ${error.message}`, true);
+    }
+  }
+  try { initialActiveCoupleId = localStorage.getItem(ACTIVE_COUPLE_ID_KEY()); }
+  catch { initialActiveCoupleId = null; }
+  coupleId = initialActiveCoupleId;
+  meetings = readMeetings(storageKeyForCouple(LOCAL_MEETING_KEY, coupleId), storageKeyForCouple(LEGACY_MEETING_KEY, coupleId));
+  calendarEvents = readCalendarEvents(storageKeyForCouple(LOCAL_CALENDAR_EVENTS_KEY, coupleId));
+  selectedDate = dateKey(getNextMeeting(meetings)?.dateTime || new Date());
+  calendarMonth = monthStart(dateFromKey(selectedDate));
+  try { $("displayName").value = localStorage.getItem(LOCAL_NAME_KEY()) || ""; }
+  catch { $("displayName").value = ""; }
+  if (previousUid) {
+    sharedMeetings = [];
+    sharedCalendarEvents = [];
+    currentProposal = null;
+    renderAllMeetings();
+  }
 }
 
 function showMessage(message, isError = false) {
@@ -187,7 +257,7 @@ function isValidMeeting(value) {
     (value.note === undefined || (typeof value.note === "string" && value.note.length <= 500));
 }
 
-function readMeetings(storageKey = LOCAL_MEETING_KEY, legacyKey = LEGACY_MEETING_KEY) {
+function readMeetings(storageKey = LOCAL_MEETING_KEY(), legacyKey = LEGACY_MEETING_KEY()) {
   try {
     const stored = localStorage.getItem(storageKey);
     if (stored) {
@@ -226,7 +296,7 @@ function isValidCalendarEvent(value) {
     (value.time === undefined || validTime(value.time));
 }
 
-function readCalendarEvents(storageKey = LOCAL_CALENDAR_EVENTS_KEY) {
+function readCalendarEvents(storageKey = LOCAL_CALENDAR_EVENTS_KEY()) {
   try {
     const stored = localStorage.getItem(storageKey);
     const parsed = stored ? JSON.parse(stored) : [];
@@ -595,7 +665,7 @@ async function refreshMateGroups(preferredId = coupleId) {
 
   let savedId = null;
   try {
-    savedId = localStorage.getItem(ACTIVE_COUPLE_ID_KEY);
+    savedId = localStorage.getItem(ACTIVE_COUPLE_ID_KEY());
   } catch (error) {
     showMessage(`선택한 그룹을 불러오지 못했어요: ${error.message}`, true);
   }
@@ -605,7 +675,7 @@ async function refreshMateGroups(preferredId = coupleId) {
   if (selectedId) {
     selector.value = selectedId;
     try {
-      localStorage.setItem(ACTIVE_COUPLE_ID_KEY, selectedId);
+      localStorage.setItem(ACTIVE_COUPLE_ID_KEY(), selectedId);
     } catch (error) {
       showMessage(`선택한 그룹을 저장하지 못했어요: ${error.message}`, true);
     }
@@ -626,21 +696,21 @@ function loadMateGroupLocalData(id) {
   try {
     const hasGroupData = localStorage.getItem(meetingsKey) !== null ||
       localStorage.getItem(eventsKey) !== null;
-    const legacyGroupId = localStorage.getItem(LEGACY_GROUP_DATA_KEY);
+    const legacyGroupId = localStorage.getItem(LEGACY_GROUP_DATA_KEY());
     if (!legacyGroupId) {
       if (!hasGroupData) {
-        meetings = readMeetings(LOCAL_MEETING_KEY, LEGACY_MEETING_KEY);
-        calendarEvents = readCalendarEvents(LOCAL_CALENDAR_EVENTS_KEY);
+        meetings = readMeetings(LOCAL_MEETING_KEY(), LEGACY_MEETING_KEY());
+        calendarEvents = readCalendarEvents(LOCAL_CALENDAR_EVENTS_KEY());
         localStorage.setItem(meetingsKey, JSON.stringify(meetings));
         localStorage.setItem(eventsKey, JSON.stringify(calendarEvents));
-        localStorage.removeItem(LOCAL_MEETING_KEY);
-        localStorage.removeItem(LEGACY_MEETING_KEY);
-        localStorage.removeItem(LOCAL_CALENDAR_EVENTS_KEY);
+        localStorage.removeItem(LOCAL_MEETING_KEY());
+        localStorage.removeItem(LEGACY_MEETING_KEY());
+        localStorage.removeItem(LOCAL_CALENDAR_EVENTS_KEY());
       } else {
         meetings = readMeetings(meetingsKey, legacyMeetingKey);
         calendarEvents = readCalendarEvents(eventsKey);
       }
-      localStorage.setItem(LEGACY_GROUP_DATA_KEY, id);
+      localStorage.setItem(LEGACY_GROUP_DATA_KEY(), id);
     } else {
       meetings = readMeetings(meetingsKey, legacyMeetingKey);
       calendarEvents = readCalendarEvents(eventsKey);
@@ -658,7 +728,7 @@ function selectMateGroup(id) {
   coupleId = id;
   $("invitePanel").hidden = true;
   try {
-    localStorage.setItem(ACTIVE_COUPLE_ID_KEY, id);
+    localStorage.setItem(ACTIVE_COUPLE_ID_KEY(), id);
   } catch (error) {
     showMessage(`선택한 그룹을 저장하지 못했어요: ${error.message}`, true);
   }
@@ -855,6 +925,49 @@ async function reconcileInitialCalendarEvents(id) {
   }
 }
 
+function updateAccountStatus(user) {
+  const status = $("accountStatus");
+  if (!status) return;
+  status.textContent = !user
+    ? "로그아웃했어요. 이 기기의 게스트 일정은 계속 사용할 수 있어요."
+    : user.isAnonymous
+      ? `이 기기에 게스트로 저장 중이에요. (${user.uid.slice(0, 8)}…)`
+      : `로그인 중: ${user.email || user.displayName || user.uid}`;
+  $("linkGuestButton").hidden = !user?.isAnonymous;
+  $("signOutButton").disabled = !user;
+}
+
+function bindAccountActions() {
+  if ($("emailSignInButton").dataset.bound) return;
+  const email = () => $("accountEmail").value.trim();
+  const password = () => $("accountPassword").value;
+  const run = async (action) => {
+    try { await action(); }
+    catch (error) { showMessage(`계정 작업을 완료하지 못했어요: ${errorText(error)}`, true); }
+  };
+  $("emailSignInButton").addEventListener("click", () => run(() => authPort.signInEmail(email(), password())));
+  $("emailCreateButton").addEventListener("click", () => run(async () => {
+    if (authPort.currentUser()?.isAnonymous) await linkBeforeReplacingGuest(authPort, "email", email(), password());
+    else await authPort.createEmailAccount(email(), password());
+  }));
+  $("googleSignInButton").addEventListener("click", () => run(async () => {
+    if (authPort.currentUser()?.isAnonymous) await linkBeforeReplacingGuest(authPort, "google");
+    else await authPort.signInGoogle();
+  }));
+  $("linkGuestButton").addEventListener("click", () => run(async () => {
+    if (!email() || !password()) { await authPort.linkGoogle(); return; }
+    await linkBeforeReplacingGuest(authPort, "email", email(), password());
+  }));
+  $("passwordResetButton").addEventListener("click", () => run(async () => {
+    if (!email()) throw new Error("재설정 메일을 받을 이메일을 입력해주세요.");
+    await authPort.sendPasswordReset(email());
+    showMessage("비밀번호 재설정 메일을 보냈어요.");
+  }));
+  $("signOutButton").addEventListener("click", () => run(() => authPort.signOut()));
+  $("emailSignInButton").dataset.bound = "true";
+  updateAccountStatus(authPort.currentUser());
+}
+
 async function initializeFirebase() {
   const config = globalThis.DMDDO_CONFIG;
   if (!isFirebaseConfigured(config)) {
@@ -874,6 +987,8 @@ async function initializeFirebase() {
     const firebaseApp = appSdk.initializeApp(config.firebase);
     app = firebaseApp;
     auth = authSdk.getAuth(firebaseApp);
+    authPort = await createFirebaseAuthPort(config.firebase);
+    window.dmddoAuth = authPort;
     db = firestoreSdk.getFirestore(firebaseApp);
     functions = functionsSdk.getFunctions(firebaseApp, "asia-northeast3");
     window.dmddoFirebase = firestoreSdk;
@@ -881,6 +996,47 @@ async function initializeFirebase() {
     if (!auth.currentUser) await authSdk.signInAnonymously(auth);
     currentUser = auth.currentUser;
     if (!currentUser) throw new Error("로그인 세션을 만들지 못했어요.");
+    observedUid = currentUser.uid;
+    sessionCoordinator.accept({ uid: currentUser.uid, isAnonymous: currentUser.isAnonymous });
+    activateStorageScope(currentUser.uid, currentUser.isAnonymous);
+    authPort.observe((user) => {
+      const previousUid = observedUid;
+      observedUid = user?.uid ?? null;
+      const snapshot = sessionCoordinator.accept(user);
+      activateStorageScope(user?.uid ?? null, user?.isAnonymous ?? false);
+      updateAccountStatus(user);
+      if (previousUid !== null && previousUid !== observedUid) {
+        unsubscribeCouple?.();
+        unsubscribeEvents?.();
+        unsubscribeMeetings?.();
+        unsubscribeCalendarEvents?.();
+        unsubscribeProposal?.();
+        currentUser = auth.currentUser;
+        coupleId = null;
+        coupleMembers = [];
+        coupleNames = [];
+        sharedMeetings = [];
+        sharedCalendarEvents = [];
+        currentProposal = null;
+        backendReady = Boolean(user);
+        renderAllMeetings();
+        renderConnection();
+        if (user) {
+          const expectedGeneration = snapshot.generation;
+          firestoreSdk.getDoc(firestoreSdk.doc(db, "users", user.uid)).then((profileSnapshot) => {
+            if (!sessionCoordinator.isCurrent({ uid: user.uid, generation: expectedGeneration, isAnonymous: user.isAnonymous })) return;
+            const profileData = profileSnapshot.exists() ? profileSnapshot.data() : {};
+            const appProfile = APP_MODE === "misu" ? profileData : profileData.pairings?.[APP_MODE] || {};
+            coupleId = appProfile.coupleId || null;
+            if (appProfile.displayName) $("displayName").value = appProfile.displayName;
+            if (coupleId) subscribeToCouple(coupleId);
+            renderConnection();
+          }).catch((error) => showMessage(`계정 정보를 불러오지 못했어요: ${errorText(error)}`, true));
+        }
+      }
+      if (user && snapshot.uid === user.uid) currentUser = auth.currentUser;
+    });
+    bindAccountActions();
 
     let supported = false;
     try {
@@ -946,7 +1102,7 @@ async function initializeFirebase() {
 async function saveDisplayName() {
   const name = currentName();
   try {
-    localStorage.setItem(LOCAL_NAME_KEY, name);
+    localStorage.setItem(LOCAL_NAME_KEY(), name);
   } catch (error) {
     showMessage(`이름을 기기에 저장하지 못했어요: ${error.message}`, true);
     return;
@@ -1617,7 +1773,7 @@ for (const [index, item] of tabDefinitions.entries()) {
 }
 if (window.location.hash === "#calendar") activateTab("tabCalendar");
 try {
-  $("displayName").value = localStorage.getItem(LOCAL_NAME_KEY) || "";
+  $("displayName").value = localStorage.getItem(LOCAL_NAME_KEY()) || "";
 } catch (error) {
   showMessage(`이름을 불러오지 못했어요: ${error.message}`, true);
 }
